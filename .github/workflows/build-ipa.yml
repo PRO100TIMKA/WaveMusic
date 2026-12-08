@@ -1,0 +1,74 @@
+name: Build IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Build (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project WaveMusic.xcodeproj \
+            -scheme WaveMusic \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build > xcodebuild.log 2>&1 || {
+              echo "=== COMPILER ERRORS ==="
+              grep -E "error:" xcodebuild.log | head -n 60 || true
+              echo "=== LOG TAIL ==="
+              tail -n 80 xcodebuild.log || true
+              exit 1
+            }
+          grep -E "warning:|BUILD" xcodebuild.log | tail -n 40 || true
+          test -d build/Build/Products/Release-iphoneos/WaveMusic.app
+
+      - name: Package IPA
+        run: |
+          rm -rf Payload WaveMusic.ipa
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/WaveMusic.app Payload/
+          zip -qry WaveMusic.ipa Payload
+          ls -lh WaveMusic.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WaveMusic-ipa
+          path: WaveMusic.ipa
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcodebuild-log
+          path: xcodebuild.log
+
+      - name: Publish release (direct link for Feather)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Wave build ${{ github.run_number }}
+          files: WaveMusic.ipa
+          make_latest: true
