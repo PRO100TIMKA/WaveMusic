@@ -91,7 +91,11 @@ struct WaveHeroCard: View {
                         .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
                         .padding(.horizontal, 26)
                         .padding(.vertical, 14)
-                        .background(.ultraThinMaterial.opacity(0.35), in: Capsule())
+                        .background {
+                            Capsule()
+                                .fill(.ultraThinMaterial)
+                                .opacity(0.35)
+                        }
                         .overlay(Capsule().strokeBorder(Color.white.opacity(0.24), lineWidth: 1))
                     }
                     .buttonStyle(.plain)

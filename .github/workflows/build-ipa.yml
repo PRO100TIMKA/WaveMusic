@@ -10,20 +10,39 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ macos-15-intel, macos-26-intel, macos-26 ]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Show Xcode
         run: xcodebuild -version
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install XcodeGen (fast prebuilt binary)
+        run: |
+          if command -v xcodegen >/dev/null 2>&1; then
+            xcodegen --version
+          else
+            curl -fsSL https://github.com/yonaskolb/XcodeGen/releases/latest/download/xcodegen.zip -o xcodegen.zip
+            unzip -q xcodegen.zip
+            sudo cp xcodegen/bin/xcodegen /usr/local/bin/xcodegen || cp xcodegen/bin/xcodegen "$HOME/xcodegen"
+            if [ -d xcodegen/share ]; then
+              sudo mkdir -p /usr/local/share/xcodegen
+              sudo cp -R xcodegen/share/xcodegen/* /usr/local/share/xcodegen/ || true
+            fi
+            export PATH="$HOME:$PATH"
+            xcodegen --version || brew install xcodegen
+          fi
 
       - name: Generate project
-        run: xcodegen generate
+        run: |
+          export PATH="$HOME:/usr/local/bin:$PATH"
+          xcodegen generate
 
-      - name: Build (unsigned)
+      - name: Build (unsigned Release)
         run: |
           set -o pipefail
           xcodebuild \
@@ -36,39 +55,42 @@ jobs:
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build > xcodebuild.log 2>&1 || {
               echo "=== COMPILER ERRORS ==="
-              grep -E "error:" xcodebuild.log | head -n 60 || true
+              grep -E "error:" xcodebuild.log | head -n 80 || true
               echo "=== LOG TAIL ==="
-              tail -n 80 xcodebuild.log || true
+              tail -n 100 xcodebuild.log || true
               exit 1
             }
           grep -E "warning:|BUILD" xcodebuild.log | tail -n 40 || true
           test -d build/Build/Products/Release-iphoneos/WaveMusic.app
 
-      - name: Package IPA
+      - name: Package IPA (ad-hoc signed for Feather / Sideloadly / AltStore)
         run: |
           rm -rf Payload WaveMusic.ipa
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/WaveMusic.app Payload/
+          codesign --force --deep --sign - --timestamp=none Payload/WaveMusic.app || true
           zip -qry WaveMusic.ipa Payload
           ls -lh WaveMusic.ipa
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: WaveMusic-ipa
+          name: WaveMusic-ipa-${{ matrix.runner }}
           path: WaveMusic.ipa
 
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: xcodebuild-log
+          name: xcodebuild-log-${{ matrix.runner }}
           path: xcodebuild.log
 
       - name: Publish release (direct link for Feather)
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: build-${{ github.run_number }}
-          name: Wave build ${{ github.run_number }}
-          files: WaveMusic.ipa
-          make_latest: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="build-${{ github.run_number }}"
+          gh release create "$TAG" WaveMusic.ipa \
+            --title "Wave build ${{ github.run_number }}" \
+            --notes "Готовый WaveMusic.ipa для установки на iPhone (Feather / AltStore / Sideloadly)" \
+            --latest || gh release upload "$TAG" WaveMusic.ipa --clobber
